@@ -1,0 +1,15 @@
+[project]
+name = "downloader4all"
+version = "0.1.0"
+description = "One downloader for gofile.io, filester.me and Bunkr links, usable from a CLI or embedded in an app."
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "requests>=2.31",
+    "beautifulsoup4>=4.12",
+]
+
+[tool.uv]
+# No build step: the package is used straight from this folder (CLI via
+# `python -m downloader4all`, Android via Chaquopy copying the sources).
+package = false

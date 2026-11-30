@@ -1,0 +1,104 @@
+# Downloader4All core
+
+One downloader for **gofile.io**, **filester.me** and **Bunkr** links, merged from three
+separate tools into a shared engine plus one small module per site. It works the same
+from the command line and from an app (the planned Android app embeds this package).
+
+## Command line
+
+From the project root (Windows):
+
+```powershell
+.\d4a.cmd https://gofile.io/d/abc123 https://bunkr.si/a/xyz https://filester.me/f/def
+.\d4a.cmd links.txt
+```
+
+`links.txt` holds one link per line; add a password after a space for protected gofile
+links, and start a line with `#` to comment it out:
+
+```
+https://gofile.io/d/abc123 mypassword
+https://bunkr.si/a/xyz
+# https://filester.me/f/def
+```
+
+Files go to `downloads\<site>\<album or folder>\...` (single-file links go straight into
+`downloads\<site>\`). Run the same command again to resume: finished files are skipped
+and partial `.part` files continue where they stopped.
+
+Useful options (`.\d4a.cmd --help` lists them all):
+
+| Option | Meaning |
+|---|---|
+| `-o FOLDER` | Save somewhere else |
+| `-p PASSWORD` | Password for links without their own (gofile) |
+| `-w 3` | Files downloaded at the same time |
+| `-c 4` | Connections per large file (64 MB+, servers that allow it); `1` turns it off |
+| `-r 5` | Attempts per file |
+| `--rate-limit 2000` | Total speed limit in KB/s |
+| `--include TEXT...` / `--ignore TEXT...` | Only / skip files whose names contain any TEXT |
+| `--no-site-folders`, `--no-link-folders` | Flatter folder layout |
+| `--gofile-token TOKEN` | Your own gofile account (or set `GF_TOKEN`) |
+| `-q` | Only errors and the summary |
+
+Exit code: 0 all good, 1 something failed (listed at the end), 130 stopped with Ctrl-C.
+
+## Using it from code (apps)
+
+```python
+from downloader4all import Downloader, Link, Options
+
+def on_event(event):            # called from worker threads
+    if event.kind == "file_progress":
+        print(event.file, event.done, event.total, event.speed)
+
+downloader = Downloader(Options(dest="/storage/emulated/0/Download/D4A"), on_event=on_event)
+summary = downloader.download(["https://bunkr.si/a/xyz", Link("https://gofile.io/d/abc", "pw")])
+# downloader.cancel() from another thread stops it; partial files are kept.
+print(summary.downloaded, summary.skipped, summary.failed)
+```
+
+Event kinds: `link_started`, `link_listed`, `link_failed`, `warning`, `file_started`,
+`file_progress`, `file_retry`, `file_done`, `file_skipped`, `file_failed`, `finished`.
+
+## How it is built
+
+```
+downloader4all/
+  api.py        Downloader + Options: links -> sites -> parallel file downloads -> Summary
+  engine.py     resume (.part + Range), size checks, retries with a fresh link each time,
+                several connections for big files (.partN + .parts.json), speed limit, cancel
+  http.py       sessions, retry/backoff, error messages with tokens removed
+  naming.py     names valid on Windows/Linux/Android; "(1)" suffixes for duplicates
+  sites/
+    gofile.py   guest account + X-Website-Token, sub-folders, passwords
+    filester.py folder pages (/f/), single files (/d/), short-lived download tickets
+    bunkr.py    albums (pagination, 403 -> bunkr.cr fallback), signed CDN links, upload dates
+  cli.py        the command line
+```
+
+To add a site: subclass `sites.base.Site` (`can_handle(url)` and `list(url, password, ctx)`
+returning a `Listing` of `RemoteFile`s whose `resolve()` gives a download URL) and add it
+to `sites.default_sites()`.
+
+Requirements: Python 3.10+, `requests`, `beautifulsoup4` (pure Python, so it can run
+inside an Android app via Chaquopy). Set up with `python -m uv sync` in this folder.
+
+## Tests
+
+```powershell
+.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+The tests run offline against a local fake server that imitates all three sites
+(dropped connections, server errors, expired links, passwords, pagination, ...).
+They don't prove the real sites still behave the same: each site module depends on
+that site's current API/page layout.
+
+## Known limits
+
+- Bunkr file names are only known once each item page is read, so for a Bunkr album
+  "already downloaded" is decided by name (size isn't known in advance).
+- gofile depends on a value copied from gofile's website code (`WEBSITE_SALT`); if gofile
+  changes it, listing fails until it is updated.
+- Filester and Bunkr are read from their HTML pages; layout changes can break them.
