@@ -1,4 +1,4 @@
-"""A local HTTP server that imitates gofile, filester and Bunkr for offline tests.
+"""A local HTTP server that imitates gofile, filester, Bunkr and Koofr for offline tests.
 
 Everything is served from one port. Requests are recorded in FakeSites.log so tests can
 check which Range headers were sent, and per-file behaviour can be scripted
@@ -38,6 +38,9 @@ class FakeSites:
             # bunkr (CDN)
             "b-1.mp4": blob(11, 90_000), "b-2.jpg": blob(12, 60_000), "b-3.zip": blob(13, 45_000),
             "b-big.bin": blob(14, 10 * 1024 * 1024 + 123),
+            # koofr
+            "k-1": blob(15, 80_000), "k-2": blob(16, 25_000), "k-3": blob(17, 64_000),
+            "k-single": blob(18, 13_000), "k-pw": blob(19, 21_000),
         }
         self.behaviour: dict[str, dict] = {}      # file id -> {"drops": n, "fail500": n, "no_range": bool, "slow": s}
         self.log: list[tuple[str, str, str | None]] = []   # (method, path, Range)
@@ -84,6 +87,31 @@ class FakeSites:
                 data["children"] = {"1": file("g-pw", "secret.bin")}
             return data
         return {}
+
+    # Koofr: link id -> {path: entry}; a dir entry lists child names.
+    KOOFR_MTIME = 1675252800000  # 2023-02-01 12:00 UTC, in milliseconds
+
+    def koofr_tree(self) -> dict[str, dict[str, dict]]:
+        def f(fid, name):
+            return {"name": name, "type": "file", "size": len(self.files[fid]),
+                    "modified": self.KOOFR_MTIME, "fid": fid}
+        def d(name, children):
+            return {"name": name, "type": "dir", "size": 0, "modified": self.KOOFR_MTIME,
+                    "children": children}
+        return {
+            "K1": {"/": d("Holiday Share", ["a & b.txt", "Sub", "c?.bin"]),
+                   "/a & b.txt": f("k-1", "a & b.txt"),
+                   "/Sub": d("Sub", ["inner.bin"]),
+                   "/Sub/inner.bin": f("k-2", "inner.bin"),
+                   "/c?.bin": f("k-3", "c?.bin")},
+            "KFILE": {"/": f("k-single", "report.pdf")},
+            "KPW": {"/": d("Secret", ["secret.bin"]),
+                    "/secret.bin": f("k-pw", "secret.bin")},
+        }
+
+    @staticmethod
+    def koofr_public(entry: dict) -> dict:
+        return {k: v for k, v in entry.items() if k not in ("fid", "children")}
 
     def filester_page(self, page: int) -> str:
         def entry(name, slug, size, link=True):
@@ -219,6 +247,56 @@ class FakeSites:
                     if f"accountToken={GOFILE_TOKEN}" not in (self.headers.get("Cookie") or ""):
                         return self._status(403)
                     return self._serve(path.rsplit("/", 1)[-1], head=head)
+                # ---- koofr
+                if path.startswith("/koofr/api/"):
+                    parts = path[len("/koofr/api/"):].split("/")
+                    tree = fake.koofr_tree().get(parts[0])
+                    if tree is None:
+                        return self._json({"error": {"code": "NotFound", "message": "Link not found"}}, 404)
+                    if parts[0] == "KPW" and query.get("password", [""])[0] != PASSWORD:
+                        return self._json({"error": {"code": "Unauthorized", "message": "Wrong password"}}, 401)
+                    if len(parts) == 1:
+                        return self._json({"id": parts[0], "name": tree["/"]["name"], "hasPassword": parts[0] == "KPW"})
+                    kpath = query.get("path", ["/"])[0]
+                    entry = tree.get(kpath)
+                    if entry is None:
+                        return self._json({"error": {"code": "NotFound", "message": "Not found"}}, 404)
+                    out = {"file": fake.koofr_public(entry)}
+                    if entry["type"] == "dir":
+                        out["files"] = [fake.koofr_public(tree[(kpath.rstrip("/") + "/" + c)])
+                                        for c in entry["children"]]
+                    return self._json(out)
+                if path.startswith("/koofr/content/"):
+                    # /koofr/content/<id>/files/get/<name>?path=...&password=...
+                    parts = path[len("/koofr/content/"):].split("/")
+                    tree = fake.koofr_tree().get(parts[0], {})
+                    if parts[0] == "KPW" and query.get("password", [""])[0] != PASSWORD:
+                        return self._status(401)
+                    entry = tree.get(query.get("path", [""])[0])
+                    if entry is None or "fid" not in entry or parts[1:3] != ["files", "get"]:
+                        return self._status(404)
+                    if head:  # the real server answers HEAD with 405
+                        return self._status(405)
+                    # Like the real site: only images may be fetched without the share page as Referer.
+                    referer = self.headers.get("Referer") or ""
+                    if (not entry["name"].lower().endswith((".jpg", ".jpeg", ".png"))
+                            and not referer.startswith(f"{fake.base}/links/{parts[0]}")):
+                        return self._html("<p>Hotlinking not allowed.<p>", 400)
+                    return self._serve(entry["fid"], head=head)
+                if path == "/KS":
+                    self.send_response(303)
+                    self.send_header("Location", f"{fake.base}/links/K1")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return None
+                if path == "/GONE":
+                    self.send_response(303)
+                    self.send_header("Location", f"{fake.base}/links/notfound")
+                    self.send_header("Content-Length", "0")
+                    self.end_headers()
+                    return None
+                if path.startswith("/links/"):
+                    return self._html("<html>Koofr</html>")
                 # ---- filester
                 if path == "/f/FOLD":
                     return self._html(fake.filester_page(int(query.get("page", ["1"])[0])))

@@ -1,7 +1,7 @@
 # Downloader4All core
 
-One downloader for **gofile.io**, **filester.me** and **Bunkr** links, merged from three
-separate tools into a shared engine plus one small module per site. It works the same
+One downloader for **gofile.io**, **filester.me**, **Bunkr** and **Koofr** links: a shared
+engine plus one small module per site. It works the same
 from the command line and from an app (the planned Android app embeds this package).
 
 ## Command line
@@ -10,11 +10,12 @@ From the project root (Windows):
 
 ```powershell
 .\d4a.cmd https://gofile.io/d/abc123 https://bunkr.si/a/xyz https://filester.me/f/def
+.\d4a.cmd https://app.koofr.net/links/35d9fb92-74a3-4930-b4ed-57f123bfb1a6 https://k00.fr/abc123
 .\d4a.cmd links.txt
 ```
 
 `links.txt` holds one link per line; add a password after a space for protected gofile
-links, and start a line with `#` to comment it out:
+or Koofr links, and start a line with `#` to comment it out:
 
 ```
 https://gofile.io/d/abc123 mypassword
@@ -31,7 +32,7 @@ Useful options (`.\d4a.cmd --help` lists them all):
 | Option | Meaning |
 |---|---|
 | `-o FOLDER` | Save somewhere else |
-| `-p PASSWORD` | Password for links without their own (gofile) |
+| `-p PASSWORD` | Password for links without their own (gofile, Koofr) |
 | `-w 3` | Files downloaded at the same time |
 | `-c 4` | Connections per large file (64 MB+, servers that allow it); `1` turns it off |
 | `-r 5` | Attempts per file |
@@ -74,6 +75,7 @@ downloader4all/
     gofile.py   guest account + X-Website-Token, sub-folders, passwords
     filester.py folder pages (/f/), single files (/d/), short-lived download tickets
     bunkr.py    albums (pagination, 403 -> bunkr.cr fallback), signed CDN links, upload dates
+    koofr.py    public share links (/links/<id>, k00.fr short links), sub-folders, passwords
   cli.py        the command line
 ```
 
@@ -90,7 +92,7 @@ inside an Android app via Chaquopy). Set up with `python -m uv sync` in this fol
 .venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-The tests run offline against a local fake server that imitates all three sites
+The tests run offline against a local fake server that imitates all four sites
 (dropped connections, server errors, expired links, passwords, pagination, ...).
 They don't prove the real sites still behave the same: each site module depends on
 that site's current API/page layout.
@@ -102,3 +104,6 @@ that site's current API/page layout.
 - gofile depends on a value copied from gofile's website code (`WEBSITE_SALT`); if gofile
   changes it, listing fails until it is updated.
 - Filester and Bunkr are read from their HTML pages; layout changes can break them.
+- Koofr uses the public API its own share page calls. Downloads must look like they come
+  from the share page (Referer), otherwise Koofr blocks every non-image file as
+  "hotlinking". Koofr doesn't answer HEAD requests, so its files use one connection each.

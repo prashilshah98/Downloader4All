@@ -148,7 +148,7 @@ class Downloader:
             if site is None:
                 raise UnsupportedLinkError(
                     "unsupported link (supported: gofile.io/d/..., filester.me/f/... or /d/..., "
-                    "bunkr.*/a/..., /f/..., /v/..., /i/...)",
+                    "bunkr.*/a/..., /f/..., /v/..., /i/..., app.koofr.net/links/... or k00.fr/...)",
                 )
             listing = site.list(url, link.password or self.options.password, self._context())
         except Cancelled:

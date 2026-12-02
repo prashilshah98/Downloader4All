@@ -15,7 +15,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from downloader4all import Downloader, Link, Options  # noqa: E402
 from downloader4all.cli import read_links  # noqa: E402
 from downloader4all.naming import NameRegistry, safe_name  # noqa: E402
-from downloader4all.sites import BunkrSite, FilesterSite, GofileSite  # noqa: E402
+from downloader4all.sites import BunkrSite, FilesterSite, GofileSite, KoofrSite  # noqa: E402
 from fake_sites import (  # noqa: E402
     BUNKR_TOKEN_PREFIX,
     FILESTER_TOKEN,
@@ -59,6 +59,15 @@ class Base(unittest.TestCase):
         site.FALLBACK_DOMAIN = f"localhost:{self.fake.port}"
         site.SIGN_API = f"{self.fake.base}/bunkr/sign"
         site.DOWNLOAD_API = f"{self.fake.base}/bunkr/dlapi"
+        return site
+
+    def koofr(self) -> KoofrSite:
+        site = KoofrSite()
+        site.HOSTS = frozenset({f"127.0.0.1:{self.fake.port}"})
+        site.SHORT_HOSTS = frozenset({f"localhost:{self.fake.port}"})
+        site.API = f"{self.fake.base}/koofr/api"
+        site.CONTENT = f"{self.fake.base}/koofr/content"
+        site.PAGE = f"{self.fake.base}/links"
         return site
 
     def run_dl(self, links, sites, **options):
@@ -148,6 +157,50 @@ class BunkrTests(Base):
         self.assertTrue(summary.ok, summary.failed)
         self.assertTrue(self.same(self.out / "bunkr" / "clip.mp4", "b-1.mp4"))
         self.assertGreaterEqual(self.fake.sign_count, 2)
+
+
+class KoofrTests(Base):
+    def test_folder_with_subfolder_odd_names_and_dates(self):
+        summary, _ = self.run_dl([f"{self.fake.base}/links/K1"], [self.koofr()])
+        root = self.out / "koofr" / "Holiday Share (K1)"
+        self.assertTrue(summary.ok, summary.failed)
+        self.assertTrue(self.same(root / "a & b.txt", "k-1"))
+        self.assertTrue(self.same(root / "Sub" / "inner.bin", "k-2"))
+        self.assertTrue(self.same(root / "c_.bin", "k-3"))
+        self.assertEqual(time.gmtime((root / "a & b.txt").stat().st_mtime)[:3], (2023, 2, 1))
+
+    def test_videos_and_other_files_need_the_share_page_as_referer(self):
+        site = self.koofr()
+        site.PAGE = f"{self.fake.base}/elsewhere"  # wrong Referer -> "Hotlinking not allowed"
+        summary, _ = self.run_dl([f"{self.fake.base}/links/K1"], [site])
+        self.assertEqual(len(summary.failed), 3)
+        self.assertTrue(all("HTTP 400" in f.message for f in summary.failed), summary.failed)
+
+    def test_single_file_link(self):
+        summary, _ = self.run_dl([f"{self.fake.base}/links/KFILE"], [self.koofr()])
+        self.assertTrue(summary.ok, summary.failed)
+        self.assertTrue(self.same(self.out / "koofr" / "report.pdf", "k-single"))
+
+    def test_short_link(self):
+        summary, _ = self.run_dl([f"{self.fake.alt_base}/KS"], [self.koofr()])
+        self.assertTrue(summary.ok, summary.failed)
+        self.assertTrue(self.same(self.out / "koofr" / "Holiday Share (K1)" / "Sub" / "inner.bin", "k-2"))
+
+    def test_password(self):
+        summary, _ = self.run_dl([f"{self.fake.base}/links/KPW"], [self.koofr()])
+        self.assertIn("needs a password", summary.failed[0].message)
+        summary, _ = self.run_dl([Link(f"{self.fake.base}/links/KPW", "wrong")], [self.koofr()])
+        self.assertIn("wrong password", summary.failed[0].message)
+        summary, _ = self.run_dl([Link(f"{self.fake.base}/links/KPW", PASSWORD)], [self.koofr()])
+        self.assertTrue(summary.ok, summary.failed)
+        self.assertTrue(self.same(self.out / "koofr" / "Secret (KPW)" / "secret.bin", "k-pw"))
+        self.assertNotIn(PASSWORD, self.all_messages())
+
+    def test_missing_links(self):
+        summary, _ = self.run_dl([f"{self.fake.base}/links/NOPE1234", f"{self.fake.alt_base}/GONE"],
+                                 [self.koofr()])
+        self.assertEqual(len(summary.failed), 2)
+        self.assertTrue(all("does not exist" in f.message for f in summary.failed), summary.failed)
 
 
 class EngineTests(Base):
@@ -259,6 +312,10 @@ class CliTests(unittest.TestCase):
         self.assertEqual(downloader.find_site("https://filester.me/d/abc").name, "filester")
         self.assertEqual(downloader.find_site("https://bunkr.si/a/abc").name, "bunkr")
         self.assertEqual(downloader.find_site("bunkrr.su/v/abc").name, "bunkr")
+        self.assertEqual(downloader.find_site(
+            "https://app.koofr.net/links/35d9fb92-74a3-4930-b4ed-57f123bfb1a6").name, "koofr")
+        self.assertEqual(downloader.find_site("https://k00.fr/abc123").name, "koofr")
+        self.assertIsNone(downloader.find_site("https://app.koofr.net/app/storage/abc"))
         self.assertIsNone(downloader.find_site("https://bunkr.si/x/abc"))
         self.assertIsNone(downloader.find_site("https://example.com/d/abc"))
 
