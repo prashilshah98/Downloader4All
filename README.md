@@ -1,6 +1,6 @@
 # Downloader4All core
 
-One downloader for **gofile.io**, **filester.me**, **Bunkr** and **Koofr** links: a shared
+One downloader for **gofile.io**, **filester.me**, **Bunkr**, **Koofr** and **MEGA** links: a shared
 engine plus one small module per site. It works the same
 from the command line and from an app (the planned Android app embeds this package).
 
@@ -11,6 +11,7 @@ From the project root (Windows):
 ```powershell
 .\d4a.cmd https://gofile.io/d/abc123 https://bunkr.si/a/xyz https://filester.me/f/def
 .\d4a.cmd https://app.koofr.net/links/35d9fb92-74a3-4930-b4ed-57f123bfb1a6 https://k00.fr/abc123
+.\d4a.cmd "https://mega.nz/folder/AbCdEfGh#key-from-the-link"
 .\d4a.cmd links.txt
 ```
 
@@ -22,6 +23,8 @@ https://gofile.io/d/abc123 mypassword
 https://bunkr.si/a/xyz
 # https://filester.me/f/def
 ```
+
+MEGA links must include the key after `#`. Put them in quotes on the command line.
 
 Files go to `downloads\<site>\<album or folder>\...` (single-file links go straight into
 `downloads\<site>\`). Run the same command again to resume: finished files are skipped
@@ -76,15 +79,16 @@ downloader4all/
     filester.py folder pages (/f/), single files (/d/), short-lived download tickets
     bunkr.py    albums (pagination, 403 -> bunkr.cr fallback), signed CDN links, upload dates
     koofr.py    public share links (/links/<id>, k00.fr short links), sub-folders, passwords
+    mega.py     file/folder links (new and old style), AES decryption while downloading, MAC check
   cli.py        the command line
 ```
 
 To add a site: subclass `sites.base.Site` (`can_handle(url)` and `list(url, password, ctx)`
-returning a `Listing` of `RemoteFile`s whose `resolve()` gives a download URL) and add it
+returning a `Listing` of `RemoteFile`s whose `resolve()` gives a download URL, plus an
+optional `decrypt` for encrypted downloads and `verify` to check the finished file) and add it
 to `sites.default_sites()`.
 
-Requirements: Python 3.10+, `requests`, `beautifulsoup4` (pure Python, so it can run
-inside an Android app via Chaquopy). Set up with `python -m uv sync` in this folder.
+Requirements: Python 3.10+, `requests`, `beautifulsoup4`, `pycryptodome` (for MEGA). Set up with `python -m uv sync` in this folder.
 
 ## Tests
 
@@ -92,7 +96,7 @@ inside an Android app via Chaquopy). Set up with `python -m uv sync` in this fol
 .venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-The tests run offline against a local fake server that imitates all four sites
+The tests run offline against a local fake server that imitates all five sites
 (dropped connections, server errors, expired links, passwords, pagination, ...).
 They don't prove the real sites still behave the same: each site module depends on
 that site's current API/page layout.
@@ -107,3 +111,7 @@ that site's current API/page layout.
 - Koofr uses the public API its own share page calls. Downloads must look like they come
   from the share page (Referer), otherwise Koofr blocks every non-image file as
   "hotlinking". Koofr doesn't answer HEAD requests, so its files use one connection each.
+- MEGA free downloads have a transfer quota per IP address (a few GB every few hours).
+  When it runs out, files fail with HTTP 509; run again later and they resume.
+- After each MEGA file, the whole file is read once more to check its MAC, which takes a
+  moment for very large files.

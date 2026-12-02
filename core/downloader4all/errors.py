@@ -31,7 +31,10 @@ class HttpError(D4AError):
     """An HTTP error. The message never contains the URL (it may hold a token)."""
 
     def __init__(self, status_code: int, what: str) -> None:
-        super().__init__(f"HTTP {status_code} while {what}")
+        hint = ""
+        if status_code == 509:  # noqa: PLR2004 -- MEGA: free transfer quota used up
+            hint = " (transfer quota exceeded; wait a few hours, then run again to resume)"
+        super().__init__(f"HTTP {status_code} while {what}{hint}")
         self.status_code = status_code
 
     @property

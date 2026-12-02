@@ -7,6 +7,8 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Callable
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     import requests
 
 
@@ -23,6 +25,9 @@ class FileInfo:
     name: str | None = None      # filled in when the listing did not know the name
     size: int | None = None      # filled in when known
     mtime: datetime | None = None
+    # Encrypted downloads (MEGA): decrypt(offset) returns a function that turns the
+    # bytes received from that file offset on into the real file bytes.
+    decrypt: Callable[[int], Callable[[bytes], bytes]] | None = None
 
 
 @dataclass
@@ -37,6 +42,8 @@ class RemoteFile:
     size: int | None = None                   # None = unknown until downloading
     subdir: tuple[str, ...] = ()              # sub-folders inside the link's folder
     mtime: datetime | None = None             # upload date, applied to the saved file
+    # Optional integrity check of the finished file (MEGA's MAC); raises if it is bad.
+    verify: Callable[[Path], None] | None = None
 
 
 @dataclass

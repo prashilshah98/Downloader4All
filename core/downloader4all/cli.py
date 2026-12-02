@@ -116,7 +116,7 @@ class Console:
 def parse_args(argv: list[str]) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         prog="downloader4all",
-        description="Download gofile.io, filester.me, Bunkr and Koofr links (folders, albums or files).",
+        description="Download gofile.io, filester.me, Bunkr, Koofr and MEGA links (folders, albums or files).",
     )
     parser.add_argument("links", nargs="+",
                         help="links and/or text files with one link per line ('url [password]')")

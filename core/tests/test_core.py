@@ -15,13 +15,15 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from downloader4all import Downloader, Link, Options  # noqa: E402
 from downloader4all.cli import read_links  # noqa: E402
 from downloader4all.naming import NameRegistry, safe_name  # noqa: E402
-from downloader4all.sites import BunkrSite, FilesterSite, GofileSite, KoofrSite  # noqa: E402
+from downloader4all.sites import BunkrSite, FilesterSite, GofileSite, KoofrSite, MegaSite  # noqa: E402
 from fake_sites import (  # noqa: E402
     BUNKR_TOKEN_PREFIX,
     FILESTER_TOKEN,
     GOFILE_TOKEN,
+    MEGA_FOLDER_KEY,
     PASSWORD,
     FakeSites,
+    mega_b64,
 )
 
 
@@ -68,6 +70,12 @@ class Base(unittest.TestCase):
         site.API = f"{self.fake.base}/koofr/api"
         site.CONTENT = f"{self.fake.base}/koofr/content"
         site.PAGE = f"{self.fake.base}/links"
+        return site
+
+    def mega(self) -> MegaSite:
+        site = MegaSite()
+        site.HOSTS = frozenset({f"127.0.0.1:{self.fake.port}"})
+        site.API = f"{self.fake.base}/mega/cs"
         return site
 
     def run_dl(self, links, sites, **options):
@@ -203,6 +211,72 @@ class KoofrTests(Base):
         self.assertTrue(all("does not exist" in f.message for f in summary.failed), summary.failed)
 
 
+class MegaTests(Base):
+    def file_link(self, fid="MFILE", mid="m-single"):
+        return f"{self.fake.base}/file/{fid}#{mega_b64(self.fake.mega_keys[mid])}"
+
+    def folder_link(self, extra=""):
+        return f"{self.fake.base}/folder/MFOLD#{mega_b64(MEGA_FOLDER_KEY)}{extra}"
+
+    def same_mega(self, path: Path, mid: str) -> bool:
+        return path.is_file() and path.read_bytes() == self.fake.mega_plain[mid]
+
+    def test_single_file_is_decrypted_and_verified(self):
+        self.fake.mega_busy = 2  # API "busy" replies are retried
+        summary, _ = self.run_dl([self.file_link()], [self.mega()])
+        self.assertTrue(summary.ok, summary.failed)
+        self.assertTrue(self.same_mega(self.out / "mega" / "single file.bin", "m-single"))
+
+    def test_folder_with_subfolder_and_undecryptable_item(self):
+        summary, _ = self.run_dl([self.folder_link()], [self.mega()])
+        root = self.out / "mega" / "Mega Folder (MFOLD)"
+        self.assertTrue(self.same_mega(root / "video.mp4", "m-video"))
+        self.assertTrue(self.same_mega(root / "Sub" / "deep.bin", "m-deep"))
+        self.assertTrue(self.same_mega(root / "Sub" / "big.bin", "m-big"))
+        self.assertEqual(len(summary.failed), 1)  # the JUNK node is reported, not fatal
+        self.assertIn("could not decrypt", summary.failed[0].message)
+        self.assertEqual(time.gmtime((root / "video.mp4").stat().st_mtime)[:3], (2023, 2, 1))
+
+    def test_sub_folder_file_in_folder_and_old_style_links(self):
+        summary, _ = self.run_dl([self.folder_link("/folder/SUB"), self.folder_link("/file/HVID")],
+                                 [self.mega()])
+        self.assertTrue(summary.ok, summary.failed)
+        self.assertTrue(self.same_mega(self.out / "mega" / "Sub (MFOLD)" / "deep.bin", "m-deep"))
+        self.assertTrue(self.same_mega(self.out / "mega" / "video.mp4", "m-video"))
+        old_file = f"{self.fake.base}/#!MFILE!{mega_b64(self.fake.mega_keys['m-single'])}"
+        old_folder = f"{self.fake.base}/#F!MFOLD!{mega_b64(MEGA_FOLDER_KEY)}!HDEEP"
+        summary, _ = self.run_dl([old_file, old_folder], [self.mega()])
+        self.assertTrue(summary.ok, summary.failed)
+        self.assertTrue(self.same_mega(self.out / "mega" / "deep.bin", "m-deep"))
+
+    def test_resume_and_several_connections_decrypt_from_any_offset(self):
+        self.fake.behaviour["m-video.enc"] = {"drops": 2}
+        self.fake.behaviour["m-big.enc"] = {"drops": 1}
+        summary, _ = self.run_dl([self.folder_link()], [self.mega()], connections=3, min_split_mb=1)
+        root = self.out / "mega" / "Mega Folder (MFOLD)"
+        self.assertTrue(self.same_mega(root / "video.mp4", "m-video"))
+        self.assertTrue(self.same_mega(root / "Sub" / "big.bin", "m-big"))
+        ranged = {r for m, p, r in self.fake.log if p.endswith("/m-big.enc") and m == "GET" and r}
+        self.assertGreaterEqual(len(ranged), 3)
+
+    def test_damaged_file_fails_the_integrity_check(self):
+        summary, _ = self.run_dl([self.file_link("MBAD", "m-bad")], [self.mega()])
+        self.assertEqual(len(summary.failed), 1)
+        self.assertIn("integrity check", summary.failed[0].message)
+        self.assertFalse((self.out / "mega" / "bad.bin").exists())
+
+    def test_bad_links(self):
+        wrong_key = f"{self.fake.base}/file/MFILE#{mega_b64(bytes(32))}"
+        no_key = f"{self.fake.base}/file/MFILE"
+        missing = f"{self.fake.base}/file/NOPE#{mega_b64(bytes(32))}"
+        summary, _ = self.run_dl([wrong_key, no_key, missing], [self.mega()])
+        messages = [f.message for f in summary.failed]
+        self.assertEqual(len(messages), 3, messages)
+        self.assertIn("key in the link is wrong", messages[0])
+        self.assertIn("no key", messages[1])
+        self.assertIn("does not exist", messages[2])
+
+
 class EngineTests(Base):
     def test_resume_after_dropped_connections(self):
         self.fake.behaviour["f-1"] = {"drops": 2}
@@ -315,6 +389,10 @@ class CliTests(unittest.TestCase):
         self.assertEqual(downloader.find_site(
             "https://app.koofr.net/links/35d9fb92-74a3-4930-b4ed-57f123bfb1a6").name, "koofr")
         self.assertEqual(downloader.find_site("https://k00.fr/abc123").name, "koofr")
+        self.assertEqual(downloader.find_site("https://mega.nz/file/AbC123#keykey").name, "mega")
+        self.assertEqual(downloader.find_site("https://mega.nz/folder/AbC123#key/file/x1").name, "mega")
+        self.assertEqual(downloader.find_site("https://mega.nz/#F!AbC123!key").name, "mega")
+        self.assertIsNone(downloader.find_site("https://mega.nz/pro"))
         self.assertIsNone(downloader.find_site("https://app.koofr.net/app/storage/abc"))
         self.assertIsNone(downloader.find_site("https://bunkr.si/x/abc"))
         self.assertIsNone(downloader.find_site("https://example.com/d/abc"))

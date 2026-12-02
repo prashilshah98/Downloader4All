@@ -1,4 +1,4 @@
-"""Downloader4All: one downloader for gofile.io, filester.me, Bunkr and Koofr links."""
+"""Downloader4All: one downloader for gofile.io, filester.me, Bunkr, Koofr and MEGA links."""
 
 from __future__ import annotations
 

@@ -1,4 +1,4 @@
-"""A local HTTP server that imitates gofile, filester, Bunkr and Koofr for offline tests.
+"""A local HTTP server that imitates gofile, filester, Bunkr, Koofr and MEGA for offline tests.
 
 Everything is served from one port. Requests are recorded in FakeSites.log so tests can
 check which Range headers were sent, and per-file behaviour can be scripted
@@ -7,12 +7,16 @@ check which Range headers were sent, and per-file behaviour can be scripted
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
+
+from Crypto.Cipher import AES
+from Crypto.Util import Counter
 
 
 def blob(seed: int, size: int) -> bytes:
@@ -24,6 +28,50 @@ GOFILE_TOKEN = "GOFILE-SECRET-TOKEN"
 FILESTER_TOKEN = "FILESTER-SECRET-TOKEN"
 BUNKR_TOKEN_PREFIX = "BUNKR-SECRET-"
 PASSWORD = "pw123"
+
+
+# ---- MEGA crypto, written independently of sites/mega.py (Counter.new style, like
+# the mega.py library), so the tests catch mistakes in either.
+def mega_b64(data: bytes) -> str:
+    return base64.urlsafe_b64encode(data).decode().rstrip("=")
+
+
+def mega_file_key(seed: int, plain: bytes) -> tuple[bytes, bytes]:
+    """(32-byte link key, ciphertext) for plain."""
+    k = hashlib.sha256(b"k%d" % seed).digest()[:16]
+    nonce = hashlib.sha256(b"n%d" % seed).digest()[:8]
+    ctr = Counter.new(128, initial_value=int.from_bytes(nonce, "big") << 64)
+    cipher = AES.new(k, AES.MODE_CTR, counter=ctr).encrypt(plain)
+    # MAC: CBC-MAC per chunk (iv = nonce twice), folded through a zero-IV CBC.
+    folder = AES.new(k, AES.MODE_CBC, bytes(16))
+    mac = bytes(16)
+    pos, step = 0, 0x20000
+    bounds = []
+    while pos + step < len(plain):
+        bounds.append((pos, step))
+        pos += step
+        step = min(step + 0x20000, 0x100000)
+    bounds.append((pos, len(plain) - pos))
+    for start, length in bounds:
+        chunk = plain[start:start + length]
+        chunk += bytes(-len(chunk) % 16)
+        mac = folder.encrypt(AES.new(k, AES.MODE_CBC, nonce + nonce).encrypt(chunk)[-16:])
+    meta = bytes(a ^ b for a, b in zip(mac[0:4], mac[4:8])) + bytes(a ^ b for a, b in zip(mac[8:12], mac[12:16]))
+    tail = nonce + meta
+    return bytes(a ^ b for a, b in zip(k, tail)) + tail, cipher
+
+
+def mega_attrs(name: str, aes_key: bytes) -> str:
+    raw = b"MEGA" + json.dumps({"n": name}).encode()
+    raw += bytes(-len(raw) % 16)
+    return mega_b64(AES.new(aes_key, AES.MODE_CBC, bytes(16)).encrypt(raw))
+
+
+def mega_fold(full_key: bytes) -> bytes:
+    return bytes(a ^ b for a, b in zip(full_key[:16], full_key[16:32]))
+
+
+MEGA_FOLDER_KEY = hashlib.sha256(b"folder").digest()[:16]
 
 
 class FakeSites:
@@ -42,6 +90,19 @@ class FakeSites:
             "k-1": blob(15, 80_000), "k-2": blob(16, 25_000), "k-3": blob(17, 64_000),
             "k-single": blob(18, 13_000), "k-pw": blob(19, 21_000),
         }
+        # MEGA: plaintext per id; the server serves the ciphertext ("<id>.enc").
+        self.mega_plain = {
+            "m-single": blob(20, 250_001), "m-video": blob(21, 300_017), "m-deep": blob(22, 20),
+            "m-big": blob(23, 10 * 1024 * 1024 + 5), "m-bad": blob(24, 5_000),
+        }
+        self.mega_keys: dict[str, bytes] = {}
+        for i, (mid, plain) in enumerate(self.mega_plain.items()):
+            key, cipher = mega_file_key(i, plain)
+            self.mega_keys[mid] = key
+            if mid == "m-bad":  # damaged on the server: decrypts, but fails the MAC check
+                cipher = cipher[:100] + bytes([cipher[100] ^ 1]) + cipher[101:]
+            self.files[mid + ".enc"] = cipher
+        self.mega_busy = 0                        # answer the next n API calls with -3 (busy)
         self.behaviour: dict[str, dict] = {}      # file id -> {"drops": n, "fail500": n, "no_range": bool, "slow": s}
         self.log: list[tuple[str, str, str | None]] = []   # (method, path, Range)
         self.sign_count = 0
@@ -112,6 +173,42 @@ class FakeSites:
     @staticmethod
     def koofr_public(entry: dict) -> dict:
         return {k: v for k, v in entry.items() if k not in ("fid", "children")}
+
+    def mega_nodes(self) -> list[dict]:
+        ecb = AES.new(MEGA_FOLDER_KEY, AES.MODE_ECB)
+        def folder(h, parent, name):
+            key = hashlib.sha256(h.encode()).digest()[:16]
+            return {"h": h, "p": parent, "t": 1, "a": mega_attrs(name, key),
+                    "k": f"OWNER:{mega_b64(ecb.encrypt(key))}", "ts": 1675252800}
+        def file(h, parent, mid, name):
+            key = self.mega_keys[mid]
+            return {"h": h, "p": parent, "t": 0, "s": len(self.mega_plain[mid]),
+                    "a": mega_attrs(name, mega_fold(key)),
+                    "k": f"OWNER:{mega_b64(ecb.encrypt(key))}", "ts": 1675252800}
+        return [folder("ROOT", "OWNERROOT", "Mega Folder"),
+                file("HVID", "ROOT", "m-video", "video.mp4"),
+                folder("SUB", "ROOT", "Sub"),
+                file("HDEEP", "SUB", "m-deep", "deep.bin"),
+                file("HBIG", "SUB", "m-big", "big.bin"),
+                {"h": "JUNK", "p": "ROOT", "t": 0, "s": 5, "a": "AAAA", "k": "OWNER:AAAA"}]
+
+    MEGA_HANDLES = {"HVID": "m-video", "HDEEP": "m-deep", "HBIG": "m-big"}
+
+    def mega_api(self, command: dict, folder: str | None):
+        b = self.base
+        if folder is None and command.get("p") in ("MFILE", "MBAD"):
+            mid = "m-single" if command["p"] == "MFILE" else "m-bad"
+            name = "single file.bin" if mid == "m-single" else "bad.bin"
+            out = {"s": len(self.mega_plain[mid]), "at": mega_attrs(name, mega_fold(self.mega_keys[mid]))}
+            if command.get("g"):
+                out["g"] = f"{b}/mega/dl/{mid}.enc"
+            return out
+        if folder == "MFOLD" and command.get("a") == "f":
+            return {"f": self.mega_nodes()}
+        if folder == "MFOLD" and command.get("a") == "g" and command.get("n") in self.MEGA_HANDLES:
+            mid = self.MEGA_HANDLES[command["n"]]
+            return {"s": len(self.mega_plain[mid]), "g": f"{b}/mega/dl/{mid}.enc"}
+        return -9
 
     def filester_page(self, page: int) -> str:
         def entry(name, slug, size, link=True):
@@ -318,6 +415,8 @@ class FakeSites:
                         fake.sign_count += 1
                         token = f"{BUNKR_TOKEN_PREFIX}{fake.sign_count}"
                     return self._json({"token": token, "ex": "1700000000"})
+                if path.startswith("/mega/dl/"):
+                    return self._serve(path.rsplit("/", 1)[-1], head=head)
                 if path.startswith("/cdn/"):
                     if query.get("token", [""])[0] in fake.denied_tokens:
                         return self._status(403)
@@ -329,6 +428,16 @@ class FakeSites:
                 body = json.loads(self.rfile.read(length) or b"{}")
                 path = urlparse(self.path).path
                 fake.log.append(("POST", path, None))
+                if path == "/mega/cs":
+                    query = parse_qs(urlparse(self.path).query)
+                    with fake.lock:
+                        busy = fake.mega_busy > 0
+                        if busy:
+                            fake.mega_busy -= 1
+                    if busy:
+                        return self._json(-3)
+                    folder = query.get("n", [None])[0]
+                    return self._json([fake.mega_api(cmd, folder) for cmd in body])
                 if path == "/gofile/accounts":
                     if not self.headers.get("X-Website-Token"):
                         return self._json({"status": "error"}, 400)

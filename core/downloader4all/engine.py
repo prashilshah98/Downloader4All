@@ -156,6 +156,12 @@ class Engine:
                         self._download_single(remote.session, info, path, size, link, name)
                 else:
                     self._download_single(remote.session, info, path, size, link, name)
+                if remote.verify is not None:
+                    try:
+                        remote.verify(path)
+                    except Exception:
+                        path.unlink(missing_ok=True)  # damaged: download again next attempt
+                        raise
             except Cancelled:
                 raise
             except Exception as exc:  # noqa: BLE001 -- classified below
@@ -229,13 +235,16 @@ class Engine:
         # identity: sizes must match bytes on disk (no transparent gzip)
         return {**info.headers, "Accept-Encoding": "identity", **(extra or {})}
 
-    def _write_stream(self, response: requests.Response, handle, progress: _Progress) -> int:
+    def _write_stream(self, response: requests.Response, handle, progress: _Progress,
+                      transform: Callable[[bytes], bytes] | None = None) -> int:
         written = 0
         for chunk in response.iter_content(chunk_size=READ_SIZE):
             if self.cancel.is_set():
                 raise Cancelled()
             if not chunk:
                 continue
+            if transform is not None:
+                chunk = transform(chunk)
             handle.write(chunk)
             written += len(chunk)
             self.limiter.consume(len(chunk))
@@ -278,8 +287,9 @@ class Engine:
                     total = int(length)
 
             progress = _Progress(self.emit, link, name, path, total, existing)
+            transform = info.decrypt(existing) if info.decrypt else None
             with temp.open("ab" if existing else "wb") as handle:
-                self._write_stream(response, handle, progress)
+                self._write_stream(response, handle, progress, transform)
 
         actual = temp.stat().st_size
         if total is not None:
@@ -376,8 +386,9 @@ class Engine:
                     match = _CONTENT_RANGE_RE.fullmatch(response.headers.get("Content-Range", ""))
                     if match is None or int(match.group(1)) != start + have:
                         raise RetryableError("the server sent the wrong part of the file")
+                    transform = info.decrypt(start + have) if info.decrypt else None
                     with piece.open("ab") as handle:
-                        self._write_stream(response, handle, progress)
+                        self._write_stream(response, handle, progress, transform)
                 if piece.stat().st_size != end - start + 1:
                     raise RetryableError("a part of the file ended early")
             except BaseException as exc:  # noqa: BLE001 -- reported after all pieces stop

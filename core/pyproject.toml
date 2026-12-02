@@ -7,6 +7,7 @@ requires-python = ">=3.10"
 dependencies = [
     "requests>=2.31",
     "beautifulsoup4>=4.12",
+    "pycryptodome>=3.20",
 ]
 
 [tool.uv]
