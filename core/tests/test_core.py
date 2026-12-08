@@ -107,6 +107,14 @@ class GofileTests(Base):
         self.assertEqual(len(summary.downloaded), 4)
         self.assert_no_tokens(summary)
 
+    def test_split_when_only_the_listing_knows_the_size(self):
+        # gofile lists sizes but resolve() doesn't repeat them; splitting used to hit an assert.
+        summary, _ = self.run_dl([f"{self.fake.base}/d/G1"], [self.gofile()], connections=3, min_split_mb=0)
+        root = self.out / "gofile" / "My Folder (G1)"
+        self.assertTrue(summary.ok, summary.failed)
+        self.assertTrue(self.same(root / "a.txt", "g-a1"))
+        self.assertTrue(self.same(root / "sub (1)" / "inner.bin", "g-s2"))
+
     def test_single_file_with_reserved_name(self):
         summary, _ = self.run_dl([f"{self.fake.base}/d/GFILE"], [self.gofile()])
         self.assertTrue(summary.ok, summary.failed)

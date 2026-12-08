@@ -23,18 +23,29 @@ def human(num: float) -> str:
     return f"{num:.1f} GB"
 
 
+def parse_link_lines(text: str) -> list[Link]:
+    """One 'url [password]' per line; blank lines and lines starting with '#' are skipped.
+
+    Shared by links.txt files and apps (e.g. the Android app's links box). A '#' inside a
+    link (MEGA keys) is kept: only a '#' at the start of a line makes a comment.
+    """
+    links: list[Link] = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = line.split(maxsplit=1)
+        links.append(Link(parts[0], parts[1].strip() if len(parts) > 1 else None))
+    return links
+
+
 def read_links(sources: list[str]) -> list[Link]:
     """URLs as given, plus the lines of any text file ('url [password]', '#' comments)."""
     links: list[Link] = []
     for source in sources:
         path = Path(source).expanduser()
         if "://" not in source and path.is_file():
-            for line in path.read_text(encoding="utf-8-sig").splitlines():
-                line = line.strip()
-                if not line or line.startswith("#"):
-                    continue
-                parts = line.split(maxsplit=1)
-                links.append(Link(parts[0], parts[1].strip() if len(parts) > 1 else None))
+            links.extend(parse_link_lines(path.read_text(encoding="utf-8-sig")))
         else:
             links.append(Link(source))
     return links

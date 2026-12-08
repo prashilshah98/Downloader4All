@@ -127,3 +127,16 @@ dmypy.json
 
 # Pyre type checker
 .pyre/
+
+# Android app
+android/.gradle/
+android/.kotlin/
+android/local.properties
+android/keystore/
+android/keystore.properties
+android/.idea/
+*.apk
+*.aab
+
+# Windows exe build (build_exe.cmd); dist/ and build/ are ignored above
+packaging/*.ico

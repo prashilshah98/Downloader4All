@@ -150,7 +150,8 @@ class Engine:
                 size = remote.size if remote.size is not None else info.size
                 if not no_ranges and self._should_split(remote.session, info, size):
                     try:
-                        self._download_split(remote.session, info, path, link, name)
+                        self._download_split(remote.session, info, path, link, name,
+                                             size if size is not None else info.size)
                     except _NoRanges:
                         no_ranges = True
                         self._download_single(remote.session, info, path, size, link, name)
@@ -348,9 +349,11 @@ class Engine:
         return ranges
 
     def _download_split(self, session: requests.Session, info: FileInfo, path: Path,
-                        link: str, name: str) -> None:
-        size = info.size
-        assert size is not None
+                        link: str, name: str, size: int | None) -> None:
+        # size comes from the listing (gofile, Filester: resolve() doesn't repeat it) or,
+        # when the listing didn't know it, from the HEAD request in _should_split.
+        if size is None:
+            raise _NoRanges()
         ranges = self._plan(path, size)
         pieces = [path.with_name(f"{path.name}{PART_SUFFIX}{i}") for i in range(len(ranges))]
 

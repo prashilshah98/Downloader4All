@@ -14,3 +14,7 @@ dependencies = [
 # No build step: the package is used straight from this folder (CLI via
 # `python -m downloader4all`, Android via Chaquopy copying the sources).
 package = false
+
+[dependency-groups]
+# Only for build_exe.cmd (python -m uv sync --group build); not needed to run anything.
+build = ["pyinstaller>=6.10"]

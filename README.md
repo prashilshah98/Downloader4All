@@ -47,6 +47,35 @@ Useful options (`.\d4a.cmd --help` lists them all):
 
 Exit code: 0 all good, 1 something failed (listed at the end), 130 stopped with Ctrl-C.
 
+## Window (PC)
+
+Double-click `d4a-gui.cmd` in the project root (or run `.\d4a-gui.cmd`). Paste links into the
+box (same format as `links.txt`: one per line, password after a space, `#` comments), or use
+**Load file...**, pick where to save, and press **Start**. The Files tab shows each file's
+size, progress, speed and status; the Log tab shows the same messages as the command line.
+**Stop** keeps partial files, and pressing **Start** again with the same links resumes them.
+Double-click a finished file to open its folder.
+
+The options match the command-line ones (Only/Skip names take comma-separated text). The
+window remembers the folder and options in `%APPDATA%\Downloader4All\gui.json`; the password
+and gofile token are not saved (the token still defaults to `GF_TOKEN`). It uses tkinter,
+which comes with Python, so nothing extra is installed.
+
+### Windows .exe
+
+To get a single `Downloader4All.exe` that runs on any 64-bit Windows PC without Python:
+
+```powershell
+.\build_exe.cmd
+```
+
+It installs PyInstaller into `core\.venv` (the `build` group in `core\pyproject.toml`), draws the
+icon (`packaging\make_icon.py`) and writes `dist\Downloader4All.exe` (about 16 MB). Copy that
+file anywhere and double-click it. The exe saves to `Downloads\Downloader4All` in your user
+folder until you pick another folder. It takes a second or two to start because it unpacks
+itself first. Windows SmartScreen may warn about an unknown publisher the first time (the exe
+isn't code-signed): choose **More info -> Run anyway**. Rebuild after changing the code.
+
 ## Using it from code (apps)
 
 ```python
@@ -65,6 +94,24 @@ print(summary.downloaded, summary.skipped, summary.failed)
 Event kinds: `link_started`, `link_listed`, `link_failed`, `warning`, `file_started`,
 `file_progress`, `file_retry`, `file_done`, `file_skipped`, `file_failed`, `finished`.
 
+## Android app
+
+`android/` is a phone app (installed as an APK, not from the Play Store) that runs this same
+core through Chaquopy, so the phone and the PC always behave the same. Paste links (or use
+Share -> Downloader4All from a browser), press Start; downloads keep going in the background
+with a progress notification. Files go to `Download/Downloader4All/<site>/...` and runs
+resume like on the PC. Settings mirror the command-line options.
+
+Build (needs JDK 17, the Android SDK and a Python 3.13 for Chaquopy; set `sdk.dir` and, if
+Python 3.13 isn't on PATH, `buildPython` in `android/local.properties`):
+
+```powershell
+.\android\gradlew.bat -p android assembleDebug
+```
+
+The APK is `android\app\build\outputs\apk\debug\app-debug.apk`. The build copies
+`core/downloader4all` into the app every time, so there is only one copy of the Python code.
+
 ## How it is built
 
 ```
@@ -81,6 +128,7 @@ downloader4all/
     koofr.py    public share links (/links/<id>, k00.fr short links), sub-folders, passwords
     mega.py     file/folder links (new and old style), AES decryption while downloading, MAC check
   cli.py        the command line
+  gui.py        the PC window (tkinter), same Downloader and events as the CLI
 ```
 
 To add a site: subclass `sites.base.Site` (`can_handle(url)` and `list(url, password, ctx)`
